@@ -54,8 +54,11 @@ jobs:
               "C:\Program Files (x86)\Ablaze Floorp\floorp.exe"
             )
             foreach ($c in $candidates) { if (Test-Path $c) { return $c } }
-            $found = Get-ChildItem "C:\Program Files","C:\Program Files (x86)" -Filter "floorp.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($found) { return $found.FullName }
+            $dirs = Get-ChildItem "C:\Program Files","C:\Program Files (x86)" -Directory -Filter "*Floorp*" -ErrorAction SilentlyContinue
+            foreach ($d in $dirs) {
+              $exe = Join-Path $d.FullName "floorp.exe"
+              if (Test-Path $exe) { return $exe }
+            }
             return $null
           }
 
