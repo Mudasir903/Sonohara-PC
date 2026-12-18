@@ -47,17 +47,32 @@ jobs:
             throw "ARCHIVE_PASS secret khali hai"
           }
 
-          $floorpExe = "C:\Program Files\Floorp\floorp.exe"
-          if (!(Test-Path $floorpExe)) {
-            choco install floorp -y --no-progress
+          function Find-Floorp {
+            $candidates = @(
+              "C:\Program Files\Ablaze Floorp\floorp.exe",
+              "C:\Program Files\Floorp\floorp.exe",
+              "C:\Program Files (x86)\Ablaze Floorp\floorp.exe"
+            )
+            foreach ($c in $candidates) { if (Test-Path $c) { return $c } }
+            $found = Get-ChildItem "C:\Program Files","C:\Program Files (x86)" -Filter "floorp.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($found) { return $found.FullName }
+            return $null
           }
-          if (!(Test-Path $floorpExe)) {
+
+          $floorpExe = Find-Floorp
+          if (-not $floorpExe) {
+            choco install floorp -y --no-progress
+            $floorpExe = Find-Floorp
+          }
+          if (-not $floorpExe) {
             Write-Host "Choco se nahi mila, winget try kar raha hu..."
             winget install --id Ablaze.Floorp -e --silent --accept-package-agreements --accept-source-agreements
+            $floorpExe = Find-Floorp
           }
-          if (!(Test-Path $floorpExe)) {
+          if (-not $floorpExe) {
             throw "Floorp install nahi hua"
           }
+          Write-Host "Floorp mila: $floorpExe"
 
           New-Item -ItemType Directory -Force -Path "C:\FirefoxProfile" | Out-Null
           New-Item -ItemType Directory -Force -Path "C:\FirefoxBackup" | Out-Null
