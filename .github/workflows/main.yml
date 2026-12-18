@@ -1,0 +1,199 @@
+name: Setup ngrok and Remote Desktop (Public Safe + Telegram)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: rdp-firefox
+  cancel-in-progress: false
+
+jobs:
+  setup-ngrok:
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore Encrypted Firefox Cache
+        id: cache-restore
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\FirefoxBackup
+          key: firefox-enc-${{ github.run_id }}
+          restore-keys: |
+            firefox-enc-
+
+      - name: Restore Old Unencrypted Cache (Fallback)
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\FirefoxProfile
+          key: firefox-old-fallback-${{ github.run_id }}
+          restore-keys: |
+            firefox-profile-
+
+      - name: Install Firefox & Decrypt Profile
+        id: ff
+        env:
+          ARCHIVE_PASS: ${{ secrets.ARCHIVE_PASS }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($Env:ARCHIVE_PASS)) {
+            throw "ARCHIVE_PASS secret khali hai"
+          }
+          if (!(Test-Path "C:\Program Files\Mozilla Firefox\firefox.exe")) {
+            choco install firefox -y --no-progress
+          }
+          New-Item -ItemType Directory -Force -Path "C:\FirefoxProfile" | Out-Null
+          New-Item -ItemType Directory -Force -Path "C:\FirefoxBackup" | Out-Null
+
+          if (Test-Path "C:\FirefoxBackup\profile.7z") {
+            Write-Host "Encrypted backup found! Decrypting..."
+            Get-ChildItem "C:\FirefoxProfile" -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            7z x "C:\FirefoxBackup\profile.7z" -o"C:\FirefoxProfile" -p"$Env:ARCHIVE_PASS" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Decrypt fail hua, password check karo" }
+          } elseif (Test-Path "C:\FirefoxProfile\cookies.sqlite") {
+            Write-Host "Old unencrypted cache loaded! It will be encrypted on exit."
+          } else {
+            Write-Host "Koi backup nahi mila, nayi profile banegi."
+          }
+
+          [Environment]::SetEnvironmentVariable("XRE_PROFILE_PATH", "C:\FirefoxProfile", "Machine")
+          [Environment]::SetEnvironmentVariable("MOZ_ALLOW_DOWNGRADE", "1", "Machine")
+
+          $WshShell = New-Object -comObject WScript.Shell
+          $Shortcut = $WshShell.CreateShortcut("C:\Users\runneradmin\Desktop\Firefox-Persistent.lnk")
+          $Shortcut.TargetPath = "C:\Program Files\Mozilla Firefox\firefox.exe"
+          $Shortcut.Arguments = "-profile C:\FirefoxProfile -no-remote"
+          $Shortcut.Save()
+
+          $batContent = @"
+@echo off
+taskkill /IM firefox.exe /F 2>nul
+timeout /t 5 /nobreak >nul
+echo stop > C:\stop.txt
+echo Stop signal sent. Waiting for workflow to save profile...
+pause
+"@
+          Set-Content -Path "C:\Users\runneradmin\Desktop\Save-And-Exit.bat" -Value $batContent -Encoding ASCII
+
+      - name: Download & Extract ngrok
+        run: |
+          Invoke-WebRequest -Uri "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip" -OutFile "ngrok.zip"
+          Expand-Archive -Path "ngrok.zip" -DestinationPath "." -Force
+          .\ngrok.exe update
+
+      - name: Authenticate with ngrok
+        run: .\ngrok.exe authtoken $Env:NGROK_AUTH_TOKEN
+        env:
+          NGROK_AUTH_TOKEN: ${{ secrets.NGROK_AUTH_TOKEN }}
+
+      - name: Enable Remote Desktop
+        env:
+          SONOHARA_PASSWORD: ${{ secrets.SONOHARA_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($Env:SONOHARA_PASSWORD)) {
+            throw "SONOHARA_PASSWORD secret khali hai or set nahi hai"
+          }
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+          $securePass = ConvertTo-SecureString -AsPlainText $Env:SONOHARA_PASSWORD -Force
+          Set-LocalUser -Name "runneradmin" -Password $securePass
+
+      - name: Start ngrok & Send Details to Telegram
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+          SONOHARA_PASSWORD: ${{ secrets.SONOHARA_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($Env:TG_BOT_TOKEN) -or [string]::IsNullOrWhiteSpace($Env:TG_CHAT_ID)) {
+            throw "TG_BOT_TOKEN ya TG_CHAT_ID missing hai"
+          }
+
+          $ngrokProc = Start-Process -PassThru -NoNewWindow -FilePath ".\ngrok.exe" -ArgumentList "tcp 3389"
+          Start-Sleep -Seconds 5
+
+          $retry = 0
+          $tcpUrl = ""
+          while ($retry -lt 15) {
+            try {
+              $tunnelStatus = Invoke-RestMethod -Uri "http://localhost:4040/api/tunnels" -ErrorAction SilentlyContinue
+              if ($tunnelStatus.tunnels) {
+                $tcpUrl = ($tunnelStatus.tunnels | Where-Object { $_.proto -eq "tcp" } | Select-Object -First 1).public_url
+                if ($tcpUrl) { break }
+              }
+            } catch { }
+            Start-Sleep -Seconds 2
+            $retry++
+          }
+
+          if (-not $tcpUrl) { throw "Could not get ngrok endpoint" }
+
+          $rdpAddress = $tcpUrl -replace '^tcp://',''
+          Write-Host "::add-mask::$rdpAddress"
+          Write-Host "::add-mask::$Env:SONOHARA_PASSWORD"
+
+          $msg = "<b>RDP Ready (Public Safe)</b>`n`n" +
+                 "<b>Address:</b> <code>$rdpAddress</code>`n" +
+                 "<b>User:</b> <code>runneradmin</code>`n" +
+                 "<b>Pass:</b> <code>$Env:SONOHARA_PASSWORD</code>`n`n" +
+                 "Band karne ke liye Desktop par <b>Save-And-Exit.bat</b> chalayein."
+
+          $body = @{
+            chat_id    = $Env:TG_CHAT_ID
+            text       = $msg
+            parse_mode = "HTML"
+          } | ConvertTo-Json
+
+          $tgUrl = "https://api.telegram.org/bot$($Env:TG_BOT_TOKEN)/sendMessage"
+          Invoke-RestMethod -Uri $tgUrl -Method Post -ContentType "application/json; charset=utf-8" -Body $body | Out-Null
+
+          Write-Host "RDP started and details sent privately to Telegram!"
+
+          $maxMinutes = 330
+          for ($i = 0; $i -lt $maxMinutes; $i++) {
+            if (Test-Path "C:\stop.txt") {
+              Write-Host "Stop signal detected. Locking profile..."
+              break
+            }
+            Start-Sleep -Seconds 60
+          }
+
+          if ($ngrokProc -and -not $ngrokProc.HasExited) {
+            Stop-Process -Id $ngrokProc.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Encrypt Firefox Profile with Password
+        id: enc
+        if: always() && steps.ff.outcome == 'success'
+        env:
+          ARCHIVE_PASS: ${{ secrets.ARCHIVE_PASS }}
+        run: |
+          Stop-Process -Name "firefox" -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+
+          $cookieFile = Get-ChildItem -Path "C:\FirefoxProfile" -Filter "cookies.sqlite" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $cookieFile) {
+            Write-Warning "Profile mein cookies.sqlite nahi mili; purana backup safe rahega."
+            exit 0
+          }
+
+          New-Item -ItemType Directory -Force -Path "C:\FirefoxBackup" | Out-Null
+          $archivePath = "C:\FirefoxBackup\profile.7z"
+          if (Test-Path $archivePath) {
+            Remove-Item $archivePath -Force -ErrorAction SilentlyContinue
+          }
+
+          7z a -t7z -mhe=on $archivePath "C:\FirefoxProfile\*" -p"$Env:ARCHIVE_PASS"
+          if ($LASTEXITCODE -ne 0) { throw "7z fail hua" }
+
+      - name: Save Encrypted Cache
+        if: always() && steps.enc.outcome == 'success' && hashFiles('C:\FirefoxBackup\profile.7z') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: C:\FirefoxBackup\profile.7z
+          key: firefox-enc-${{ github.run_id }}
