@@ -8,7 +8,7 @@ on:
 
 # Ek time par ek hi run, taaki purana backup naye ko overwrite na kare
 concurrency:
-  group: rdp-firefox
+  group: rdp-floorp
   cancel-in-progress: false
 
 jobs:
@@ -20,7 +20,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Restore Encrypted Firefox Cache
+      # Keys purani hi rakhi hain taaki tumhara purana profile/login restore ho jaye
+      - name: Restore Encrypted Browser Cache
         id: cache-restore
         uses: actions/cache/restore@v4
         with:
@@ -37,7 +38,7 @@ jobs:
           restore-keys: |
             firefox-profile-
 
-      - name: Install Firefox & Decrypt Profile
+      - name: Install Floorp & Decrypt Profile
         id: ff
         env:
           ARCHIVE_PASS: ${{ secrets.ARCHIVE_PASS }}
@@ -45,9 +46,19 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($Env:ARCHIVE_PASS)) {
             throw "ARCHIVE_PASS secret khali hai"
           }
-          if (!(Test-Path "C:\Program Files\Mozilla Firefox\firefox.exe")) {
-            choco install firefox -y --no-progress
+
+          $floorpExe = "C:\Program Files\Floorp\floorp.exe"
+          if (!(Test-Path $floorpExe)) {
+            choco install floorp -y --no-progress
           }
+          if (!(Test-Path $floorpExe)) {
+            Write-Host "Choco se nahi mila, winget try kar raha hu..."
+            winget install --id Ablaze.Floorp -e --silent --accept-package-agreements --accept-source-agreements
+          }
+          if (!(Test-Path $floorpExe)) {
+            throw "Floorp install nahi hua"
+          }
+
           New-Item -ItemType Directory -Force -Path "C:\FirefoxProfile" | Out-Null
           New-Item -ItemType Directory -Force -Path "C:\FirefoxBackup" | Out-Null
 
@@ -66,14 +77,14 @@ jobs:
           [Environment]::SetEnvironmentVariable("MOZ_ALLOW_DOWNGRADE", "1", "Machine")
 
           $WshShell = New-Object -comObject WScript.Shell
-          $Shortcut = $WshShell.CreateShortcut("C:\Users\runneradmin\Desktop\Firefox-Persistent.lnk")
-          $Shortcut.TargetPath = "C:\Program Files\Mozilla Firefox\firefox.exe"
+          $Shortcut = $WshShell.CreateShortcut("C:\Users\runneradmin\Desktop\Floorp-Persistent.lnk")
+          $Shortcut.TargetPath = $floorpExe
           $Shortcut.Arguments = "-profile C:\FirefoxProfile -no-remote"
           $Shortcut.Save()
 
           $batLines = @(
             '@echo off'
-            'taskkill /IM firefox.exe /F 2>nul'
+            'taskkill /IM floorp.exe /F 2>nul'
             'timeout /t 5 /nobreak >nul'
             'echo stop > C:\stop.txt'
             'echo Stop signal sent. Waiting for workflow to save profile...'
@@ -168,13 +179,13 @@ jobs:
             Stop-Process -Id $ngrokProc.Id -Force -ErrorAction SilentlyContinue
           }
 
-      - name: Encrypt Firefox Profile with Password
+      - name: Encrypt Browser Profile with Password
         id: enc
         if: always() && steps.ff.outcome == 'success'
         env:
           ARCHIVE_PASS: ${{ secrets.ARCHIVE_PASS }}
         run: |
-          Stop-Process -Name "firefox" -Force -ErrorAction SilentlyContinue
+          Stop-Process -Name "floorp" -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 3
 
           $cookieFile = Get-ChildItem -Path "C:\FirefoxProfile" -Filter "cookies.sqlite" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
