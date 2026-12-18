@@ -25,7 +25,7 @@ jobs:
         id: cache-restore
         uses: actions/cache/restore@v4
         with:
-          path: C:\FirefoxBackup
+          path: C:\FirefoxBackup\profile.7z
           key: firefox-enc-${{ github.run_id }}
           restore-keys: |
             firefox-enc-
