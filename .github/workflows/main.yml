@@ -6,6 +6,7 @@ on:
       - main
   workflow_dispatch:
 
+# Ek time par ek hi run, taaki purana backup naye ko overwrite na kare
 concurrency:
   group: rdp-firefox
   cancel-in-progress: false
@@ -70,15 +71,15 @@ jobs:
           $Shortcut.Arguments = "-profile C:\FirefoxProfile -no-remote"
           $Shortcut.Save()
 
-          $batContent = @"
-@echo off
-taskkill /IM firefox.exe /F 2>nul
-timeout /t 5 /nobreak >nul
-echo stop > C:\stop.txt
-echo Stop signal sent. Waiting for workflow to save profile...
-pause
-"@
-          Set-Content -Path "C:\Users\runneradmin\Desktop\Save-And-Exit.bat" -Value $batContent -Encoding ASCII
+          $batLines = @(
+            '@echo off'
+            'taskkill /IM firefox.exe /F 2>nul'
+            'timeout /t 5 /nobreak >nul'
+            'echo stop > C:\stop.txt'
+            'echo Stop signal sent. Waiting for workflow to save profile...'
+            'pause'
+          )
+          Set-Content -Path "C:\Users\runneradmin\Desktop\Save-And-Exit.bat" -Value ($batLines -join "`r`n") -Encoding ASCII
 
       - name: Download & Extract ngrok
         run: |
@@ -190,10 +191,12 @@ pause
 
           7z a -t7z -mhe=on $archivePath "C:\FirefoxProfile\*" -p"$Env:ARCHIVE_PASS"
           if ($LASTEXITCODE -ne 0) { throw "7z fail hua" }
+          "saved=true" >> $Env:GITHUB_OUTPUT
 
       - name: Save Encrypted Cache
-        if: always() && steps.enc.outcome == 'success' && hashFiles('C:\FirefoxBackup\profile.7z') != ''
+        if: always() && steps.enc.outputs.saved == 'true'
         uses: actions/cache/save@v4
+        continue-on-error: true
         with:
           path: C:\FirefoxBackup\profile.7z
           key: firefox-enc-${{ github.run_id }}
